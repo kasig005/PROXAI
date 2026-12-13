@@ -1,8 +1,9 @@
 """
-Failing tests that reproduce known PROXAI bugs. All are marked xfail: each
-encodes the CORRECT expected behaviour, and currently fails because the real
-code (which we are not fixing tonight) does something else. See
-docs/architecture.md for the full writeup and line references.
+Failing tests that reproduce known PROXAI bugs. Tests 2, 4, 6 are marked
+xfail: each encodes the CORRECT expected behaviour, and currently fails
+because the real code (which we are not fixing this session) does something
+else. Tests 1, 3, 5 were fixed this session by introducing persistent row
+identity (_rid) -- see docs/architecture.md and NOTES.md's phase1-rid entry.
 """
 import math
 
@@ -10,25 +11,24 @@ import pandas as pd
 import pytest
 
 from tracking import column_entity_approach as cea
-from tracking.tracking import ProvenanceTracker
+from tracking.tracking import ProvenanceTracker, RID_COL, SRC_COL, assign_rid, drop_hidden_columns
 from graph.neo4j import Neo4jQueryExecutor
-from conftest import Args, make_activity
+from conftest import Args, make_activity, rid
 
 
-@pytest.mark.xfail(reason="reset_index after a filter severs lineage (bug 1)")
 def test_reset_index_after_filter_severs_lineage(tracker):
     """
-    Bug: after a filter, reset_index(drop=True) relabels surviving rows
-    0..n-1. column_entitiy_vision matches cells by (value, column,
-    index_label), so a survivor's new label can coincide with a *different*
-    row's old label, producing a derivation that claims one value was
-    derived from an unrelated value -- not "missing lineage" but actively
-    wrong lineage. Expected: a value that passed through the filter
-    unchanged must never appear in `derivations` as derived from a
-    different, unrelated value.
+    Bug (fixed): after a filter, reset_index(drop=True) relabels surviving
+    rows 0..n-1. The old code matched cells by (value, column, pandas index
+    label), so a survivor's new label could coincide with a *different*
+    row's old label, producing a derivation that claimed one value was
+    derived from an unrelated value. Fixed by keying on the persistent _rid
+    column instead of the pandas index -- reset_index only changes labels,
+    never _rid, so a value that passed through unchanged now correctly gets
+    no derivation at all (not just "not a wrong one").
     """
     df = pd.DataFrame({"x": [10, 20, 30, 5, 40, 15, 25, 8]})
-    tracker.subscribe(df)
+    df = tracker.subscribe(df)
     tracker.analyze_changes(df)  # snapshot 0: baseline, skipped
 
     filtered = df[df["x"] > 10].reset_index(drop=True)
@@ -44,14 +44,20 @@ def test_reset_index_after_filter_severs_lineage(tracker):
         cea.column_entitiy_vision(tracker.changes, activities, Args(3), None)
     )
 
-    bogus_sources = {
-        d["gen"] for d in derivations if d["used"] == entities[(30, "x", 2)]["id"]
-    }
-    entity_40_new = entities[(40, "x", 2)]
-    assert entity_40_new["id"] not in bogus_sources, (
-        "value 40 (unchanged by the filter) must not be recorded as derived "
-        "from the unrelated value 30 that now happens to share its index label"
+    # Nothing actually changed value-wise here -- reset_index only relabels
+    # rows. The old (buggy, index-label-keyed) code produced 5 derivations,
+    # each claiming one survivor's value was derived from a different,
+    # unrelated survivor's value that happened to land on the same new
+    # label (e.g. "40 derived from 30"). Fixed: zero bogus derivations.
+    assert derivations == [], (
+        f"reset_index must not fabricate derivations between unrelated "
+        f"values that happen to share a new pandas label; got {derivations}"
     )
+
+    # The three rows the filter actually dropped are still recorded, each
+    # under its own correct, persistent identity.
+    for value, row_number in ((10, 0), (5, 3), (8, 7)):
+        assert entities[(value, "x", rid("default", row_number))] is not None
 
 
 @pytest.mark.xfail(reason="merge produces no derivations linking output rows to both inputs (bug 2)")
@@ -68,7 +74,7 @@ def test_merge_produces_no_cross_input_derivations(tracker):
     left = pd.DataFrame({"key": [1, 2, 3], "a": [10, 20, 30]})
     right = pd.DataFrame({"key": [1, 2, 3], "b": [100, 200, 300]})
 
-    tracker.subscribe(left)
+    left = tracker.subscribe(left)  # must capture this: subscribe() returns the _rid-tagged copy
     tracker.analyze_changes(left)  # snapshot 0: baseline, skipped
 
     merged = left.merge(right, on="key")
@@ -85,30 +91,67 @@ def test_merge_produces_no_cross_input_derivations(tracker):
     )
 
 
-@pytest.mark.xfail(reason="concat with overlapping index labels crashes (bug 3)")
 def test_concat_with_overlapping_index_labels(tracker):
     """
-    Bug: pd.concat() of two frames that both use the default RangeIndex
-    produces duplicate index labels (e.g. [0,1,2,0,1,2]). column_entitiy_vision
-    diffs by index label via df.at[idx, col], which is undefined for
-    duplicate labels -- this currently raises instead of either handling it
-    or clearly reporting that index labels aren't unique. Expected: it
-    should not raise, and should not silently merge the two different rows
-    that share a label.
+    Bug (fixed): pd.concat() of two frames that both use the default
+    RangeIndex produces duplicate pandas index labels (e.g. [0,1,2,0,1,2]).
+    The old code diffed by that label via df.at[idx, col], which is undefined
+    for duplicate labels and crashed with "ValueError: The truth value of a
+    Series is ambiguous". Fixed by keying on _rid (built via set_index on the
+    _rid column, never on the dataframe's own possibly-duplicate index)
+    instead of the pandas index, so duplicate labels never reach the lookup
+    at all, and the two sources' rows aren't merged into each other either.
     """
-    top = pd.DataFrame({"x": [1, 2, 3]}, index=[0, 1, 2])
-    bottom = pd.DataFrame({"x": [4, 5, 6]}, index=[0, 1, 2])
+    top_raw = pd.DataFrame({"x": [1, 2, 3]}, index=[0, 1, 2])
+    bottom = assign_rid(pd.DataFrame({"x": [4, 5, 6]}, index=[0, 1, 2]), source="bottom")
 
-    tracker.subscribe(top)
+    top = tracker.subscribe(top_raw, source="top")
     tracker.analyze_changes(top)  # snapshot 0: baseline, skipped
 
-    combined = pd.concat([top, bottom])
+    combined = pd.concat([top, bottom])  # pandas index is now [0,1,2,0,1,2]
     tracker.analyze_changes(combined)  # snapshot 1 -> activities[0]
 
     activities = [make_activity("concat_overlapping", "concat top and bottom", "combined = pd.concat([top, bottom])")]
     entities, *_rest = cea.column_entitiy_vision(tracker.changes, activities, Args(3), None)
 
-    assert len(entities) == 6, "expected one distinct entity per physical row, not a crash"
+    # bottom's rows are brand new to the tracker -- each must get its own
+    # entity, keyed by bottom's own _rid, not top's.
+    for i, value in enumerate((4, 5, 6)):
+        assert entities[(value, "x", rid("bottom", i))] is not None
+    # top's rows are unchanged by the concat, so they must not have been
+    # wrongly matched against bottom's rows that now share a pandas label.
+    assert (1, "x", rid("bottom", 0)) not in entities
+    assert (4, "x", rid("top", 0)) not in entities
+
+
+def test_concat_of_different_sources_with_overlapping_row_numbers_stays_distinct(tracker):
+    """
+    Validates the full-_rid-string design decision directly: two different
+    sources can both have a "row 0" (row 1, row 2, ...). If current_entities
+    were keyed on a bare row_number instead of the full "source:row_number"
+    string, concatenating them would collide source A's row 0 with source
+    B's row 0 into one entity -- reintroducing the exact bug _rid fixes.
+    Uses non-overlapping pandas index labels (unlike
+    test_concat_with_overlapping_index_labels) to isolate this from the
+    separate pandas-label collision bug, and the same value at row 0 in both
+    sources, so a collision would be a silent wrong-value bug, not a crash.
+    """
+    top_raw = pd.DataFrame({"x": [1, 2, 3]}, index=[0, 1, 2])
+    bottom = assign_rid(pd.DataFrame({"x": [1, 2, 3]}, index=[10, 11, 12]), source="bottom")
+
+    top = tracker.subscribe(top_raw, source="top")
+    tracker.analyze_changes(top)  # snapshot 0: baseline, skipped
+
+    combined = pd.concat([top, bottom])
+    tracker.analyze_changes(combined)  # snapshot 1 -> activities[0]
+
+    activities = [make_activity("concat_two_sources", "concat top and bottom", "combined = pd.concat([top, bottom])")]
+    entities, *_rest = cea.column_entitiy_vision(tracker.changes, activities, Args(3), None)
+
+    # If entities were keyed on a bare row_number, this lookup would be
+    # entities[(1, "x", 0)] instead and this line would raise KeyError.
+    bottom_row0 = entities[(1, "x", rid("bottom", 0))]
+    assert bottom_row0 is not None
 
 
 @pytest.mark.xfail(reason="train_test_split is invisible to the tracker (bug 4)")
@@ -136,30 +179,27 @@ def test_train_test_split_is_untracked(tracker):
     )
 
 
-@pytest.mark.xfail(reason="influence linkage by value is ambiguous for duplicate rows (bug 5)")
 def test_influence_value_fingerprint_ambiguous_on_duplicate_rows():
     """
-    Bug: streamlit_app.create_fingerprint_url links an influence result back
-    to a graph node purely by matching every (feature_name, value) pair, with
-    no row id involved. Two different rows with identical feature values
-    (e.g. after an imputed value happens to equal a real value, or two
-    genuinely duplicate rows) produce the exact same query/URL, so there is
-    no way to tell which of the two the influential one actually is.
-    Expected: two distinct rows with identical features should not resolve
-    to an identical, confident-looking lookup.
+    Bug (fixed): streamlit_app.create_fingerprint_url used to link an
+    influence result back to a graph node purely by matching every
+    (feature_name, value) pair, with no row id -- two different rows with
+    identical feature values produced the exact same query/URL. Fixed by
+    matching on _rid directly when it's present in the features dict (it's
+    unique per physical row by construction), so two rows with identical
+    other features but different _rid now produce different, exact lookups.
     """
-    import streamlit_app  # noqa: WPS433 (imported lazily -- has import-time side effects)
+    import streamlit_app  # has import-time side effects (Streamlit "bare mode")
 
-    row_a_features = {"Age": 28.0, "Fare": 7.25, "Sex": 0}
-    row_b_features = {"Age": 28.0, "Fare": 7.25, "Sex": 0}  # a different passenger, same values
+    row_a_features = {"Age": 28.0, "Fare": 7.25, "Sex": 0, "_rid": "titanic:12"}
+    row_b_features = {"Age": 28.0, "Fare": 7.25, "Sex": 0, "_rid": "titanic:47"}
 
     url_a = streamlit_app.create_fingerprint_url(row_a_features)
     url_b = streamlit_app.create_fingerprint_url(row_b_features)
 
     assert url_a != url_b, (
-        "create_fingerprint_url has no way to distinguish two rows with "
-        "identical features -- both training points produce an identical "
-        "lookup, so Neo4j's ORDER BY ... LIMIT 1 picks one arbitrarily"
+        "two rows with identical features but different _rid must not "
+        "resolve to the same lookup"
     )
 
 
@@ -187,3 +227,61 @@ def test_neo4j_write_error_is_not_swallowed():
 
     with pytest.raises(Exception):
         executor.query("CREATE (n:Test) RETURN n")
+
+
+def test_parse_str_list_rejects_malformed_llm_output():
+    """
+    parse_str_list (LLM/llm_extract.py) replaces the bare eval() previously
+    at tracking/column_entity_approach.py:59 and tracking/column_approach.py:39.
+    Malformed or adversarial LLM output must raise, never be executed.
+    """
+    from LLM.llm_extract import parse_str_list
+
+    with pytest.raises(ValueError):
+        parse_str_list("__import__('os').system('echo pwned')")
+
+    with pytest.raises(ValueError):
+        parse_str_list("not a list at all")
+
+    with pytest.raises(ValueError):
+        parse_str_list("{'a': 1}")  # parseable, but the wrong shape (a dict)
+
+    with pytest.raises(ValueError):
+        parse_str_list("[1, 2, 3]")  # a list, but not of strings
+
+    assert parse_str_list("['col_a', 'col_b']") == ["col_a", "col_b"]
+    assert parse_str_list('["col_a", "col_b"]') == ["col_a", "col_b"]
+
+
+def test_drop_hidden_columns_keeps_rid_src_out_of_model_fit(tracker):
+    """
+    _rid/_src are tracking metadata, not pipeline features. Runs a
+    filter -> fillna -> drop_hidden_columns -> model.fit flow and asserts
+    neither hidden column reaches the feature matrix a model is actually fit
+    on. drop_hidden_columns must also be safe to call twice.
+    """
+    from sklearn.linear_model import LogisticRegression
+
+    df = pd.DataFrame({
+        "a": [1.0, 2.0, None, 4.0, 5.0, 6.0],
+        "b": [0.1, 0.2, 0.3, 0.4, 0.5, 0.6],
+        "label": [0, 1, 0, 1, 0, 1],
+    })
+    df = tracker.subscribe(df, source="toy")
+    assert RID_COL in df.columns and SRC_COL in df.columns
+
+    filtered = df[df["b"] > 0.0].copy()
+    filled = filtered.copy()
+    filled["a"] = filled["a"].fillna(filled["a"].mean())
+
+    cleaned = drop_hidden_columns(filled)
+    cleaned_again = drop_hidden_columns(cleaned)  # must be safe to call twice
+    assert RID_COL not in cleaned.columns and SRC_COL not in cleaned.columns
+    assert cleaned.equals(cleaned_again)
+
+    X = cleaned[["a", "b"]]
+    y = cleaned["label"]
+    model = LogisticRegression().fit(X, y)
+
+    assert RID_COL not in X.columns and SRC_COL not in X.columns
+    assert list(model.feature_names_in_) == ["a", "b"]

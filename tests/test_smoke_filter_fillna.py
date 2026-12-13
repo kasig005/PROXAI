@@ -12,7 +12,7 @@ import math
 import pandas as pd
 
 from tracking import column_entity_approach as cea
-from conftest import Args, make_activity
+from conftest import Args, make_activity, rid
 
 
 def test_filter_then_fillna_produces_expected_derivations(tracker):
@@ -23,7 +23,7 @@ def test_filter_then_fillna_produces_expected_derivations(tracker):
         }
     )
 
-    tracker.subscribe(df)
+    df = tracker.subscribe(df)  # now required: subscribe() returns the _rid-tagged copy
     tracker.analyze_changes(df)  # snapshot 0: no-op baseline, skipped
 
     filtered = df[df["score"] > 15].copy()  # drops index 0 only; keeps labels
@@ -48,25 +48,27 @@ def test_filter_then_fillna_produces_expected_derivations(tracker):
         cea.column_entitiy_vision(tracker.changes, activities, Args(3), None)
     )
 
-    # The dropped row (score == 10, index 0) must show up as invalidated only
-    # -- nothing was generated from it, so it must not appear in derivations.
-    dropped_entity = entities[(10, "score", 0)]
+    # The dropped row (score == 10, originally row 0) must show up as
+    # invalidated only -- nothing was generated from it, so it must not
+    # appear in derivations.
+    dropped_entity = entities[(10, "score", rid("default", 0))]
     assert not any(d["used"] == dropped_entity["id"] for d in derivations)
 
     # Every previously-missing age that got filled must be a derivation from
-    # its own NaN entity at the same (unchanged) row index.
+    # its own NaN entity at the same (unchanged) row.
     fill_value = filtered["age"].mean()
     derivation_pairs = {(d["gen"], d["used"]) for d in derivations}
     for idx in (2, 4):
+        row_rid = rid("default", idx)
         nan_entity = next(
             (
                 e
-                for (value, col, i), e in entities.items()
-                if col == "age" and i == idx and isinstance(value, float) and math.isnan(value)
+                for (value, col, r), e in entities.items()
+                if col == "age" and r == row_rid and isinstance(value, float) and math.isnan(value)
             ),
             None,
         )
-        filled_entity = entities.get((fill_value, "age", idx))
+        filled_entity = entities.get((fill_value, "age", row_rid))
 
         assert nan_entity is not None, f"expected a NaN 'age' entity at row {idx}"
         assert filled_entity is not None, f"expected a filled-value 'age' entity at row {idx}"

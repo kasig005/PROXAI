@@ -343,19 +343,36 @@ def format_influence_df(data_list):
 #query for neo4j most influent point retrival
 def create_fingerprint_url(row_features):
     """
-    Creates a URL that finds a specific row in Neo4j based on the
-    intersection of all its feature names and values.
+    Creates a URL that finds a specific row in Neo4j.
+
+    If row_features carries "_rid" (persistent row identity, set at
+    subscribe/assign_rid time and written as each Entity/Column node's
+    `index` property), match on that alone: it is unique per physical row,
+    so this can't collide even when two different rows have identical
+    feature values. Otherwise fall back to the old value-fingerprint match
+    (OR across every (feature_name, value) pair, most matches wins) for
+    graphs written before _rid existed -- that fallback is still ambiguous
+    for duplicate rows, which is exactly why _rid exists.
     """
     base_url = "http://localhost:7474/browser/"
-    
+
+    rid = row_features.get("_rid")
+    if rid is not None:
+        query = (
+            f"MATCH (n {{index: {json.dumps(rid)}}}) "
+            f"RETURN collect(n) as row_nodes"
+        )
+        encoded_query = urllib.parse.quote(query)
+        return f"{base_url}?cmd=edit&arg={encoded_query}"
+
     # Create a list of conditions for the WHERE clause
     conditions = []
-    
+
     for feature, value in row_features.items():
         # json.dumps ensures strings have quotes ("val") and numbers don't (10)
-        val_str = json.dumps(value) 
+        val_str = json.dumps(value)
         conditions.append(f"(n.feature_name = '{feature}' AND n.value = {val_str})")
-    
+
     if not conditions:
         return base_url # Return empty if row has no features
 

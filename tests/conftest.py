@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tracking.tracking import ProvenanceTracker
+from tracking.tracking import ProvenanceTracker, assign_rid, drop_hidden_columns
 from tracking import column_entity_approach as cea
 from graph.structure import create_activity
 
@@ -37,6 +37,17 @@ def make_activity(name, context, code):
     return create_activity(
         function_name=name, context=context, code=code, exception_text="no exceptions occurred"
     )
+
+
+def rid(source, row_number):
+    """
+    Build the _rid string tracking.tracking.assign_rid()/subscribe() would
+    assign to a row. current_entities/current_columns are keyed on this full
+    string (not a bare row number) -- two different sources can both have a
+    "row 0", and keying on a bare int would collide them right back into the
+    bug this is fixing. Use this helper in tests instead of a literal index.
+    """
+    return f"{source}:{row_number}"
 
 
 @pytest.fixture

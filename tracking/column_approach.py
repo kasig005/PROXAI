@@ -1,5 +1,6 @@
 from graph.structure import *
 from LLM.LLM_activities_used_columns import LLM_activities_used_columns
+from LLM.llm_extract import parse_str_list
 import math
 from KEY import MY_KEY
 
@@ -36,7 +37,7 @@ def column_vision(changes , current_activities):
         activity['runtime_exceptions'] = "No exceptions occurred"
         activity_description, activity_code = activity['context'], activity['code']
         used_columns_string = used_columns_giver.give_columns(df1, df2, activity_code, activity_description)
-        used_cols = eval(used_columns_string)
+        used_cols = parse_str_list(used_columns_string)
         # Iterate over the columns and rows to find differences
         unique_col_in_df1 = set(df1.columns)-set(df2.columns)
         unique_col_in_df2 = set(df2.columns)-set(df1.columns)

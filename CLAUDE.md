@@ -24,6 +24,10 @@ links SHAP / training-data-influence results back onto that graph.
   diffing → Neo4j writes. See `docs/architecture.md` for the full flow.
 - `tracking/` — snapshot capture (`tracking.py`) and diffing
   (`column_entity_approach.py` row+column, `column_approach.py` column-only).
+  `tracking.tracking.subscribe(df, source=...)` tags rows with persistent
+  `_rid`/`_src` columns; call `tracking.tracking.drop_hidden_columns(df)`
+  (idempotent) before building the `X` passed to `model.fit` so they never
+  leak in as features.
 - `graph/` — Neo4j connector/queries (`neo4j.py`) and node/edge builders
   (`structure.py`).
 - `LLM/` — LLM-backed pipeline standardization and activity description.
