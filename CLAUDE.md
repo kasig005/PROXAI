@@ -1,0 +1,51 @@
+# PROXAI
+
+Captures provenance of pandas preprocessing pipelines into Neo4j (Activity /
+Entity / Column nodes + USED/GENERATION/INVALIDATION/derivation edges), and
+links SHAP / training-data-influence results back onto that graph.
+
+## Running it
+
+- `.\proxai setup` — one-time: venv (`venv\Scripts\python.exe`, 3.11),
+  packages, `KEY.py` stub, Neo4j image, Ollama model.
+- `.\proxai status` — show venv / Neo4j / Ollama state.
+- `.\proxai demo` — Census pipeline end to end, granularity 3.
+- `.\proxai gui` — Streamlit app (`streamlit_app.py`) at localhost:8501.
+- `.\proxai run <args>` — `prolit_run.py` with your own `--dataset`/`--pipeline`/
+  `--granularity_level` etc.
+- `.\proxai up` / `down` / `reset` — Neo4j (Docker) + Ollama lifecycle.
+- Neo4j browser: http://localhost:7474 (`neo4j` / `adminadmin`).
+- LLM backend defaults to local Ollama (`qwen2.5:7b`); Groq is opt-in via
+  `PROXAI_LLM_BACKEND` in `.env`.
+
+## Where things live
+
+- `prolit_run.py` — the pipeline: LLM standardization → activity description →
+  diffing → Neo4j writes. See `docs/architecture.md` for the full flow.
+- `tracking/` — snapshot capture (`tracking.py`) and diffing
+  (`column_entity_approach.py` row+column, `column_approach.py` column-only).
+- `graph/` — Neo4j connector/queries (`neo4j.py`) and node/edge builders
+  (`structure.py`).
+- `LLM/` — LLM-backed pipeline standardization and activity description.
+- `influenciae/` — SHAP / influence-function scripts, run as subprocesses from
+  `streamlit_app.py`.
+- `pipelines/` — example pipelines (census, titanic, car, SSG-LUGIA, ...).
+- `stress_test/` — a stress-test harness on this branch; see its `ISSUE.md`
+  for prior bug reports.
+
+## Tests
+
+`pytest` from the repo root. Tests under `tests/` drive `ProvenanceTracker`
+directly on small hand-built DataFrames and do not require Neo4j or an LLM
+unless marked otherwise.
+
+## Standing rules for this work (do not violate without being asked)
+
+- Never match provenance rows by value; row identity is `_rid`-based, not yet
+  implemented.
+- Never call `eval()` on LLM output.
+- Do not modify upstream logic in `tracking/`, `graph/`, `LLM/`, or
+  `prolit_run.py` without explicit instruction.
+- Small commits on feature branches; never push without being asked.
+- Do not touch or commit pre-existing uncommitted changes that aren't yours
+  to stage.
