@@ -5,7 +5,8 @@
     .\proxai setup              one-time: venv, packages, KEY.py stub, submodule, Ollama model
     .\proxai up                 start Neo4j (Docker) and Ollama, wait until both answer
     .\proxai gui                up + launch the Streamlit GUI
-    .\proxai demo               up + run the Census pipeline end to end
+    .\proxai demo               up + run the Census pipeline (pre-standardized, stable)
+    .\proxai demo --llm         up + run it through LLM_formatter.standardize() instead
     .\proxai run <args>         up + prolit_run.py with your own args
     .\proxai status             show what is running
     .\proxai down               stop Neo4j (keeps the graph data)
@@ -174,9 +175,40 @@ switch ($Command.ToLower()) {
     "gui"    { Invoke-Up; Say "Launching Streamlit at http://localhost:8501 ..."; & $Py -m streamlit run streamlit_app.py }
     "demo"   {
         Invoke-Up
-        Say "Running Census pipeline (10% sample, full granularity) ..."
-        & $Py prolit_run.py --dataset datasets/census.csv --pipeline pipelines/census_pipeline.py --frac 0.1 --granularity_level 3
-        if ($LASTEXITCODE -eq 0) { Ok "Done. Open $Neo4jHttp and run: MATCH (n) RETURN n LIMIT 200" }
+        if ($Rest -contains "--llm") {
+            Say "Running Census pipeline (10% sample, full granularity, LLM-standardized) ..."
+            & $Py prolit_run.py --dataset datasets/census.csv --pipeline pipelines/census_pipeline.py --frac 0.1 --granularity_level 3
+            if ($LASTEXITCODE -eq 0) { Ok "Done. Open $Neo4jHttp and run: MATCH (n) RETURN n LIMIT 200" }
+        } else {
+            # census_pipeline.py's own LLM_formatter.standardize() path is
+            # unreliable against the local Ollama model (see
+            # docs/upstream-issues.md) -- use the pre-standardized version
+            # with --use_manual_code instead. extracted_code.py is backed up
+            # to a timestamped file first and restored afterwards either
+            # way (never git stash -- see CLAUDE.md).
+            $extracted = "$Root\extracted_code.py"
+            $standardized = "$Root\pipelines\census_pipeline_standardized.py"
+            $hadExisting = Test-Path $extracted
+            if ($hadExisting) {
+                $backup = "$Root\extracted_code.py.bak-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+                Copy-Item $extracted $backup
+                Say "Backed up existing extracted_code.py to $(Split-Path $backup -Leaf)"
+            }
+            try {
+                Copy-Item $standardized $extracted -Force
+                Say "Running Census pipeline (10% sample, full granularity, pre-standardized, --use_manual_code) ..."
+                & $Py prolit_run.py --dataset datasets/census.csv --pipeline pipelines/census_pipeline.py --frac 0.1 --granularity_level 3 --use_manual_code
+                if ($LASTEXITCODE -eq 0) { Ok "Done. Open $Neo4jHttp and run: MATCH (n) RETURN n LIMIT 200" }
+            } finally {
+                if ($hadExisting) {
+                    Copy-Item $backup $extracted -Force
+                    Remove-Item $backup -Force
+                    Say "Restored extracted_code.py from backup"
+                } else {
+                    Remove-Item $extracted -Force -ErrorAction SilentlyContinue
+                }
+            }
+        }
     }
     "run"    { Invoke-Up; & $Py prolit_run.py @Rest }
     "status" { Invoke-Status }
