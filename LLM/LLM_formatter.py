@@ -1,8 +1,8 @@
 from langchain_groq import ChatGroq  # noqa: F401 (kept for --backend groq)
 from LLM.llm_client import make_chat
+from LLM.llm_extract import extract_and_clean_python
 from langchain_core.prompts import PromptTemplate
 from langchain_core.output_parsers import StrOutputParser
-import re
 import os
 import shutil
 import textwrap  # necessario per rimuovere indentazioni errate
@@ -113,28 +113,20 @@ class LLM_formatter:
             {"pipeline_content": self.pipeline_content, "question": "Description and Suggestions:"}
         )
 
-        # Extract code block between triple backticks
-        extracted_text = re.search("```(.*?)```", response, re.DOTALL)
+        # Extract, clean, and validate: tolerant to a fenced block (with or
+        # without a language tag attached to the fence or sitting on its own
+        # line) or no fence at all, and raises rather than returning
+        # something that isn't valid Python -- see
+        # LLM/llm_extract.py:extract_and_clean_python. Nothing below this
+        # point runs (extracted_code.py is never touched) if it raises.
+        code_to_write = extract_and_clean_python(response)
 
-        if extracted_text:
-            code_to_write = extracted_text.group(1)
+        # Write to file
+        filename = 'extracted_code.py'
+        backup_before_overwrite(filename)
+        with open(filename, 'w') as file:
+            file.write(code_to_write)
 
-            # Normalize indentation manually:
-            lines = code_to_write.splitlines()
-            cleaned_lines = [
-                line.lstrip() if line.lstrip().startswith(("import", "def", "class")) else line
-                for line in lines
-            ]
-            code_to_write = "\n".join(cleaned_lines).strip()
-
-            # Write to file
-            filename = 'extracted_code.py'
-            backup_before_overwrite(filename)
-            with open(filename, 'w') as file:
-                file.write(code_to_write)
-
-            print(f"Code has been successfully written to {filename}")
-            print(os.path.abspath(filename))
-            return str(os.path.abspath(filename))
-        else:
-            print("No triple-quoted text found.")
+        print(f"Code has been successfully written to {filename}")
+        print(os.path.abspath(filename))
+        return str(os.path.abspath(filename))

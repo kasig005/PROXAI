@@ -18,6 +18,7 @@ import json
 import re
 
 _FENCE_RE = re.compile(r"```[a-zA-Z0-9_.+-]*\s*\n?(.*?)```", re.DOTALL)
+_LANGUAGE_TAG_RE = re.compile(r"^(python3?|py)$", re.IGNORECASE)
 
 
 def extract_block(response: str, open_ch: str = "{", close_ch: str = "}") -> str:
@@ -29,6 +30,65 @@ def extract_block(response: str, open_ch: str = "{", close_ch: str = "}") -> str
     if i != -1 and j != -1 and j >= i:
         return body[i:j + 1].strip()
     return body.strip()
+
+
+def extract_code_block(response: str) -> str:
+    """
+    Extract a Python source block from an LLM response, for
+    LLM_formatter.standardize(). Same tolerant fence-stripping as
+    extract_block(): fenced-with-attached-tag ("```python\\n...") -> bare
+    fence ("```\\n...") -> the raw response if there's no fence at all.
+
+    _FENCE_RE only strips a language tag that's attached to the opening
+    fence itself. qwen2.5:7b reproducibly also emits one as its own line
+    right after a *bare* opening fence (` ```\\npython\\n<code>\\n``` `),
+    which _FENCE_RE's capture group includes verbatim -- that extra line
+    then became extracted_code.py's first line and crashed
+    `from extracted_code import run_pipeline` with
+    `NameError: name 'python' is not defined`. So after fence-stripping,
+    also drop a stray bare language-tag line if it is the first non-empty
+    line of what's left.
+    """
+    if not response:
+        return ""
+    m = _FENCE_RE.search(response)
+    body = m.group(1) if m else response
+    lines = body.splitlines()
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    if lines and _LANGUAGE_TAG_RE.match(lines[0].strip()):
+        lines.pop(0)
+    return "\n".join(lines).strip()
+
+
+def extract_and_clean_python(response: str) -> str:
+    """
+    Extract a Python source block from an LLM response and validate it is
+    actually parseable, for LLM_formatter.standardize(). Combines
+    extract_code_block() with the indentation-normalization standardize()
+    always did, plus an ast.parse() check. Raises ValueError -- never writes
+    anything, that is the caller's job -- if there is no extractable code or
+    what came out is not valid Python (e.g. truncated mid-statement),
+    instead of silently handing back something that will blow up whoever
+    imports it.
+    """
+    code = extract_code_block(response)
+    lines = code.splitlines()
+    cleaned_lines = [
+        line.lstrip() if line.lstrip().startswith(("import", "def", "class")) else line
+        for line in lines
+    ]
+    code = "\n".join(cleaned_lines).strip()
+
+    if not code:
+        raise ValueError("extract_and_clean_python: no extractable code in the LLM response")
+
+    try:
+        ast.parse(code)
+    except SyntaxError as e:
+        raise ValueError(f"extract_and_clean_python: LLM output is not valid Python ({e})") from e
+
+    return code
 
 
 def parse_str_list(text: str) -> list:
