@@ -93,3 +93,129 @@ timesheet. Rough shape of the work, for context only:
   reason rather than an error in my own test code.
 - Commit timestamps if useful: `69addf9` architecture.md, `aec28df`
   CLAUDE.md, `12ed307` test harness — all on `phase0-setup`.
+
+## 2026-12-13 — phase1-rid: persistent row identity (_rid/_src)
+
+Branch `phase1-rid` off `phase0-setup`, not pushed. Goal: fix xfail bugs 1
+(reset_index), 3 (concat duplicate index), 5 (value-fingerprint linkage) by
+introducing a persistent `_rid`/`_src` column pair, without touching merge
+or train_test_split. One commit (`44e780e`): `tracking/tracking.py` tags
+`_rid`/`_src` in place at `subscribe()` and returns the frame;
+`tracking/column_entity_approach.py` keys all row/column alignment on `_rid`
+instead of the pandas index; both `eval()` calls on LLM output replaced with
+`LLM/llm_extract.parse_str_list()`; `streamlit_app.py`'s
+`create_fingerprint_url` matches exactly on `_rid` when present.
+
+### Tests
+7 passed, 3 xfailed (bugs 2/4/6, confirmed via `--runxfail` to still fail for
+their original reasons, untouched). Bugs 1/3/5's xfail markers removed —
+each test's core assertion was kept or strengthened, not weakened; see the
+diff in this session's transcript for the side-by-side. Added: a test for
+the full-rid-string keying decision (two sources both having "row 0" must
+stay distinct), a test that `parse_str_list` rejects malformed/adversarial
+LLM output, and a test that `drop_hidden_columns` (idempotent) keeps
+`_rid`/`_src` out of a real `model.fit()` call.
+
+### Incident: `.\proxai demo` overwrote your uncommitted extracted_code.py
+`LLM_formatter.standardize()` (`LLM/LLM_formatter.py:95-123`) unconditionally
+writes its output to `extracted_code.py`, no backup, every time `prolit_run.py`
+runs without `--use_manual_code`. Running the demo twice while investigating
+overwrote your uncommitted census_ml stress-test version of that file before
+I checked what the command touches. Recovered by reconstructing it from
+`pipelines/census_ml_pipeline.py` (content-identical, confirmed via diff) --
+close to certain to match since the two were already structurally identical
+when I'd read `extracted_code.py` earlier this session, but not guaranteed
+byte-for-byte if you'd hand-tweaked it further. **Lesson, now standing
+practice**: `git stash push -u` before anything that can discard uncommitted
+work, `git stash pop` after -- though note `-u` also stashes untracked
+*scripts* like `proxai.ps1`/`proxai.cmd` themselves, which broke the `.\proxai`
+wrapper mid-task; backing up just the one at-risk file to scratch is simpler
+when only one file is actually in the blast radius.
+
+### Pipeline audit: does `_rid`/`_src` reach a model or encoder?
+Checked every pipeline in `pipelines/`; `stress_test/` adds no separate
+pipeline logic (its files are config profiles naming a `pipelines/*.py` file,
+run via `prolit_run.py`). Not edited -- report only.
+
+| Pipeline | Finding |
+|---|---|
+| `census_ml_pipeline.py` (= `extracted_code.py`'s census_ml stress-test profile) | **Confirmed leak.** `feature_cols` (line 136) includes `_rid`/`_src`; fed into `clf.fit()` under the *default* config (line 153), and `SelectKBest.fit()` when `k_best != "all"` (line 142). Needs `drop_hidden_columns()` before line 136. |
+| `old_order_pipeline.py` | **Confirmed leak.** `ColumnTransformer(..., remainder='passthrough')` (line 59) passes `_rid` through unencoded, forcing the whole transformed array to `dtype=object`. Needs `drop_hidden_columns()` before line 59. |
+| `census_preprocess.py`, `census_preprocess_wrong.py` | **Crash**, not a leak: `df.columns = names` hard-codes 15 names; a real tracker makes `df` 17 columns -> `ValueError: Length mismatch`. Both default to `tracker=None`, but `prolit_run.py` passes a real one if ever pointed at these files. |
+| `compas_pipeline.py` | **Crash**, not a leak: `df.drop(df.columns.difference(columns), axis=1)` drops `_rid`/`_src` along with everything else; the next `analyze_changes()` call then hits `KeyError: '_rid'` in `column_entitiy_vision`. |
+| `titanic_influence_preprocess_test copy.py` | **Crash** if ever run with a real tracker: `df = df.values` then `.astype(np.float32)` on a frame still holding `_rid`/`_src` strings. |
+| `orders_pipeline.py`, `old_order_pipeline.py` | **Silent corruption, not a leak**: both do `df.iloc[:, :-1]` to drop "the target column." Since `_rid`/`_src` are appended at the end, this now drops `_src` instead -- the real target stays in as a feature, unnoticed. |
+| `titanic_influence_preprocess_test.py` | `_rid` would survive into the returned `X_train`/`X_test` if run with a tracker (no `.fit()` in this file itself). Its actual callers (`influenciae/base_analyzer_global.py:126`, `run_shap.py:42`) call `run_pipeline(args)` with no tracker at all, so `_rid` is never added today -- meaning the bug-5 fix is correct and unit-tested, but not yet wired end-to-end from a real pipeline run. Follow-up, not done tonight. |
+| `car_pipeline.py`, `german_pipeline.py`, `mushrooms_pipeline.py`, `titanic_pipeline.py`, `census_pipeline.py`, `ssg_lugia_pipeline.py` | **No risk.** Explicit named-column selection throughout, no `.fit()` in the file (or, for `ssg_lugia_pipeline.py`, features come from a separate numpy array never derived from `df`'s columns). |
+
+### Demo comparison: `census_pipeline.py`, phase0-setup vs phase1-rid
+`.\proxai demo` (the real LLM-standardization path) **could not complete on
+either branch**: `LLM_formatter.standardize()` with the local Ollama model
+(`qwen2.5:7b`) reproducibly (3/3 tries) wrote a fenced block whose first line
+is a stray `python`, crashing immediately with `NameError: name 'python' is
+not defined` -- a pre-existing bug, unrelated to `_rid`, present on
+`phase0-setup` before any of this session's changes. New finding, not fixed
+tonight.
+
+Worked around (per your direction) by hand-writing a standardized
+`extracted_code.py` for `census_pipeline.py` myself (inserting the
+`tracker.analyze_changes()` calls the LLM should have added) and running with
+`--use_manual_code` on both branches. Doing this surfaced two more
+pre-existing, unrelated bugs in `census_pipeline.py` itself, both worked
+around in my derived copy only (not in `pipelines/census_pipeline.py`):
+`df['prova'] = df['prova2']` references a column that doesn't exist (dropped
+it), and `df = df.rename(..., inplace=True)` discards `df` by reassigning it
+to `rename`'s `None` return (fixed to `df = df.rename(...)`). Also hit
+`.applymap()`, removed in the installed pandas (3.0.3) -- changed to `.map()`
+in my derived copy.
+
+First pair of runs (unseeded `df.sample(frac=0.1)`, no `random_state` in
+`census_pipeline.py`) showed Entity/Column/node counts identical but a small
+relationship-count gap (182383 vs 182387). Re-ran both with the sample seeded
+(`random_state=42`, added only to my derived copy) to remove sampling as a
+confound:
+
+| | phase0-setup | phase1-rid |
+|---|---:|---:|
+| Activity nodes | 5 | 5 |
+| Entity nodes | 78144 | 78144 |
+| Column nodes | 26 | 26 |
+| Total nodes | 78175 | 78175 |
+| Total relationships | 182386 | 182386 |
+| `_rid`/`_src` Column nodes | 0 | 0 |
+| `_rid`/`_src` Entity nodes | 0 | 0 |
+| Runtime (wall clock, `.\proxai run ... --use_manual_code`) | 231.1 s | 228.7 s |
+
+**Byte-identical graphs with sampling pinned**, including the full
+relationship-type breakdown (`BELONGS_TO`, `NEXT`, `USED`,
+`WAS_DERIVED_FROM`, `WAS_GENERATED_BY`, `WAS_INVALIDATED_BY` all matched
+exactly). No `_rid`/`_src` Column or Entity nodes in either graph -- the
+`drop_hidden_columns()`/feature-exclusion logic in `column_entitiy_vision`
+is working as intended. No errors from the hand-standardized code seeing the
+two extra columns: `census_pipeline.py` only ever selects columns by
+explicit name and never calls `.fit()`, matching the "no risk" row in the
+audit table above. Runtime difference (~1%) is noise -- both runs are
+dominated by Ollama round-trips (`descript()` once, `give_columns()` once per
+activity), not by the diffing code itself.
+
+This confirms the rid-based rewrite is behavior-preserving for a pipeline
+that never hits reset_index or duplicate-index concat -- exactly what you'd
+want from a fix that's supposed to be invisible until one of those specific
+bugs is in play.
+
+### Follow-ups for next session (not done tonight)
+- Wire `_rid` end-to-end from a real pipeline run through `influenciae/` into
+  `streamlit_app.py` (currently `run_pipeline(args)` is called with no
+  tracker in that path, so `_rid` never actually exists there yet).
+- `census_ml_pipeline.py` and `old_order_pipeline.py` need
+  `drop_hidden_columns()` before their feature matrices are built.
+- `census_preprocess.py`/`_wrong.py` and `compas_pipeline.py` crash outright
+  if ever run with a real tracker (unrelated bugs, found while auditing).
+- `census_pipeline.py` itself has two bugs (`df['prova2']`,
+  `rename(inplace=True)`) and uses a removed pandas method (`applymap`) --
+  it cannot run to completion as currently written, independent of this
+  session's work.
+- `LLM_formatter.standardize()` reliably fails on `census_pipeline.py` with
+  the local Ollama model (stray `python` line) -- worth a schema-constrained
+  extraction fix, same idea already applied to `descript()`/`give_columns()`
+  in `LLM/llm_extract.py`.
