@@ -45,11 +45,21 @@ unless marked otherwise.
 
 ## Standing rules for this work (do not violate without being asked)
 
-- Never match provenance rows by value; row identity is `_rid`-based, not yet
-  implemented.
-- Never call `eval()` on LLM output.
+- Never match provenance rows by value; row identity is `_rid`-based
+  (`tracking/tracking.py`).
+- Never call `eval()` on LLM output; use `LLM/llm_extract.py`'s parsers.
 - Do not modify upstream logic in `tracking/`, `graph/`, `LLM/`, or
   `prolit_run.py` without explicit instruction.
 - Small commits on feature branches; never push without being asked.
 - Do not touch or commit pre-existing uncommitted changes that aren't yours
   to stage.
+
+## Safety rules around `prolit_run.py` / `extracted_code.py`
+
+- Before ANY command that runs `prolit_run.py`, copy `extracted_code.py` to
+  `extracted_code.py.bak-<timestamp>` and restore it afterwards. Never use
+  `git stash` for this — it also stashes the untracked `proxai.ps1`/
+  `proxai.cmd` scripts themselves, breaking the `.\proxai` wrapper mid-task.
+- Don't touch uncommitted stress-test files: `LLM/llm_client.py`,
+  `stress_test/*`, and `extracted_code.py`'s current (uncommitted) content.
+- Seed any sampling (`random_state=42`) in any comparison run.
