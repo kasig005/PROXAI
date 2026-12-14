@@ -35,7 +35,7 @@ def run_pipeline(args, tracker) -> None:
     df.columns = names
 
     if args.frac != 0.0:
-        df = df.sample(frac=args.frac)
+        df = df.sample(frac=args.frac, random_state=42)
     
     
     # Subscribe dataframe
@@ -44,7 +44,7 @@ def run_pipeline(args, tracker) -> None:
     #columns for the apply
     columns = ['workclass', 'education', 'marital-status', 'occupation', 'relationship', 'race', 'sex', 'native-country',
            'label']
-    df[columns] = df[columns].applymap(str.strip)
+    df[columns] = df[columns].map(str.strip)
     df = df.replace('?', 0)
         
     
@@ -61,10 +61,7 @@ def run_pipeline(args, tracker) -> None:
 
     df = df.drop(['fnlwgt'], axis=1)
 
-    df['prova'] = df['prova2']
-
-    
     #rename
-    df = df.rename(columns={'hours-per-week': 'hw'}, inplace=True)
+    df = df.rename(columns={'hours-per-week': 'hw'})
 
 
