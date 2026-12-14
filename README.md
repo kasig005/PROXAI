@@ -1,3 +1,18 @@
+# Quick start (Windows)
+
+Needs Python 3.11, Docker Desktop and Ollama installed. From the repo folder:
+
+```
+.\proxai setup     # once: venv, packages, KEY.py stub, Ollama model, Neo4j image
+.\proxai demo      # starts Neo4j + Ollama, runs the Census pipeline
+.\proxai gui       # starts everything and opens the Streamlit GUI
+.\proxai status    # what is running
+.\proxai down      # stop Neo4j (graph kept)
+```
+
+Custom run: `.\proxai run --dataset datasets/census.csv --pipeline pipelines/census_pipeline.py --frac 0.1 --granularity_level 3`.
+Settings live in `.env` (created from `.env.example`). Ollama is the default LLM, so no Groq key is needed.
+
 # Overview
 
 PROXAI (PROvenance for eXplainable AI) is a library capable of capturing provenance in a preprocessing pipeline. PROXAI provides a clear and clean interface for capturing provenance, at various levels of granularity, without the need to invoke additional functions. The data scientist simply needs to implement the pipeline and, after executing it, can analyze the corresponding graph using Neo4j.

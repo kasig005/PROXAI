@@ -226,3 +226,5 @@ widgetsnbextension
 wrapt
 yarl
 zstandard
+langchain-ollama
+biopython
