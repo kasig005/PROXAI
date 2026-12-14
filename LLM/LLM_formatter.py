@@ -4,7 +4,23 @@ from langchain_core.prompts import PromptTemplate
 from langchain_core.output_parsers import StrOutputParser
 import re
 import os
+import shutil
 import textwrap  # necessario per rimuovere indentazioni errate
+
+
+def backup_before_overwrite(filename):
+    """
+    standardize() unconditionally overwrites `filename` with whatever the
+    LLM returned, with no prompt and no way to recover the previous content
+    otherwise. If filename already exists, copy it to filename + '.bak'
+    (overwritten on every call, so it only ever holds the immediately-prior
+    version) and print a one-line warning before the real write happens.
+    """
+    if os.path.exists(filename):
+        backup = filename + ".bak"
+        shutil.copy(filename, backup)
+        print(f"[LLM_formatter] WARNING: overwriting {filename} with LLM-standardized "
+              f"output; previous content backed up to {backup}")
 
 
 class LLM_formatter:
@@ -113,6 +129,7 @@ class LLM_formatter:
 
             # Write to file
             filename = 'extracted_code.py'
+            backup_before_overwrite(filename)
             with open(filename, 'w') as file:
                 file.write(code_to_write)
 
