@@ -219,3 +219,107 @@ bugs is in play.
   the local Ollama model (stray `python` line) -- worth a schema-constrained
   extraction fix, same idea already applied to `descript()`/`give_columns()`
   in `LLM/llm_extract.py`.
+
+## 2026-12-14 — phase1-rid cleanup: safety rails, LLM_formatter fixes, census_pipeline.py fixes, demo, design doc, upstream draft
+
+Continuation of `phase1-rid`, not pushed. Previous session ended mid-task
+on a dropped connection; this one verified state, then worked through 8
+steps in order, one commit each (`f02d1b1` through `00f6561`, 11 commits
+total including the leftover-commit step).
+
+### What changed, per step
+- CLAUDE.md gained the three safety rules you gave at the start of this
+  session (backup-before-overwrite via plain copy, never `git stash`,
+  don't touch your stress-test files, seed sampling).
+- Committed last session's leftovers: `NOTES.md` alone, then
+  `proxai.ps1`/`proxai.cmd`/`.env.example`/`README.md`/`requirements.txt`
+  together as "add one-command run script" (checked `README.md`'s diff
+  first -- it was only the Quick start section, nothing mixed in).
+- `LLM_formatter.standardize()` now backs up `extracted_code.py` to
+  `extracted_code.py.bak` before every overwrite and warns on stdout.
+- Replaced the fragile `re.search("```(.*?)```", ...)` fence extraction
+  with `LLM/llm_extract.py`'s `extract_code_block()`/
+  `extract_and_clean_python()`: strips a stray language-tag line wherever
+  it sits, validates with `ast.parse()`, raises and leaves
+  `extracted_code.py` untouched on invalid output.
+- Fixed `pipelines/census_pipeline.py`'s three pre-existing bugs
+  (`df['prova2']` KeyError, `rename(..., inplace=True)` discarding `df`,
+  removed `applymap`) and added `random_state=42` to its sampling. Added
+  `pipelines/census_pipeline_standardized.py` (last session's hand-written
+  standardization, now the stable input for `--use_manual_code`).
+- `proxai.ps1`'s `demo` now runs the pre-standardized pipeline by default
+  (with its own backup/restore around `extracted_code.py`); `demo --llm`
+  keeps the original full-LLM-standardization path.
+- `docs/rid-design.md`: compared three row-identity designs against last
+  session's 12-pipeline audit, recommended option C (extra index level)
+  for next session, nothing implemented.
+- `docs/upstream-issues.md`: drafted the GitHub issue body for Pasquale,
+  five items, each with file/line, a one-line repro, and this branch's fix
+  commit. Not posted (you'll post it).
+
+### Tests
+16 passed, 3 xfailed (bugs 2/4/6, unchanged). New since last session: 3
+tests for `backup_before_overwrite`, 6 for fence parsing/`ast.parse`
+validation (including an integration test with `chat_chain.invoke`
+monkeypatched, confirming `standardize()` itself never reaches the
+backup/write step on invalid output -- no live LLM call needed anywhere).
+
+### Demo numbers
+Manual path (`.\proxai demo`, `--use_manual_code` against
+`census_pipeline_standardized.py`, `random_state=42`), compared against
+last session's seeded baseline (78,175 nodes / 182,386 relationships):
+
+| | last session | this session |
+|---|---:|---:|
+| Total nodes | 78,175 | 78,175 |
+| Total relationships | 182,386 | 182,385 |
+| USED | 16,299 | 16,298 |
+| everything else | -- | identical |
+
+The one-relationship gap is isolated entirely to `USED` and is not caused
+by the `census_pipeline.py` fixes (`--use_manual_code` runs
+`census_pipeline_standardized.py` directly; the source fixes aren't even
+in this code path, and that file is unchanged from last session). Every
+entity-level count (pure value-diffing, no LLM involved) is bit-identical;
+`USED` is exactly the relation type fed by the per-activity `give_columns()`
+LLM call, which `prolit_run.py` still makes even under `--use_manual_code`
+and which is not guaranteed deterministic run to run against local Ollama.
+Runtime: 229.2s.
+
+`.\proxai demo --llm` still fails, but differently than last session: the
+fence-parsing fix worked (no more stray `python` line, `ast.parse` passed),
+but the LLM returned the pipeline body with no enclosing
+`def run_pipeline(args, tracker):`, so `args` is undefined at module scope
+-- `NameError: name 'args' is not defined`. Valid syntax, wrong semantics,
+so `ast.parse` can't catch it. Reported as-is per instructions (no retry
+loop); noted in `docs/upstream-issues.md` item 3 as still open.
+
+### Surprises
+- The system felt sluggish early in this session (a 36s pytest run that
+  normally takes ~9s, a hung `tasklist`). Traced it to a ~680MB `pythonw.exe`
+  -- turned out to be your Anki app running in the background, completely
+  unrelated to PROXAI. Nothing needed fixing; it resolved on its own.
+- `git stash -u` (used briefly last session before this session's
+  no-git-stash rule existed) stashes untracked files indiscriminately,
+  including `proxai.ps1`/`proxai.cmd` themselves -- which broke the
+  `.\proxai` wrapper mid-task. That's the direct reason for this session's
+  "never use git stash" rule.
+- `ast.parse` validation (Step 3) is necessary but not sufficient: it
+  catches truncated/malformed code but not a syntactically-valid response
+  missing the function wrapper entirely, which is what `--llm` hit this
+  time. A schema-level check (e.g. requiring a `def run_pipeline` to exist
+  in the parsed AST) would catch this specific case; not added tonight
+  since it wasn't asked for and risks over-fitting to one failure mode.
+
+### Open questions for Paolo
+- Does upstream want row identity at all, and if so, which of the three
+  `docs/rid-design.md` designs fits the project's direction? Option C
+  (index level) needs a decision before more effort goes into it.
+- `census_ml_pipeline.py` and `old_order_pipeline.py` are the two
+  remaining pipelines that `_rid`/`_src` break regardless of which design
+  wins (both leave pandas via `.values`-style conversion before fitting) --
+  worth deciding whether `drop_hidden_columns()`-style guidance belongs in
+  pipeline-authoring docs, or whether the tracker should refuse to track a
+  pipeline that doesn't call it.
+- Should `docs/upstream-issues.md` be split into five separate GitHub
+  issues instead of one combined report? Drafted as one for now.
