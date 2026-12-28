@@ -1,6 +1,18 @@
-# Overview
+# PROXAI
+
+> **About this fork.** PROXAI is a research system by [Pasquale Leonardo Lazzaro and collaborators](https://github.com/pasqualeleonardolazzaro/PROXAI). This fork updates it to run with LangChain 0.3, version 6 of the Neo4j Python driver and pandas 2.
+
+When a model behaves oddly, the cause is often in how its data was prepared. PROXAI records what each step of a data pipeline did to the data, stores that history as a graph, and helps you trace a model's behaviour back to it.
+
+![The PROXAI console, set up to analyse a pipeline](docs/screenshots/provenance-analysis.png)
+
+## Overview
 
 PROXAI (PROvenance for eXplainable AI) is a library capable of capturing provenance in a preprocessing pipeline. PROXAI provides a clear and clean interface for capturing provenance, at various levels of granularity, without the need to invoke additional functions. The data scientist simply needs to implement the pipeline and, after executing it, can analyze the corresponding graph using Neo4j.
+
+**Explaining a trained model.** The console can rank features with SHAP and find the training rows that most influenced the model.
+
+![The Global Analysis page, with SHAP and training-data influence options](docs/screenshots/global-analysis.png)
 
 ## Table of Contents
 
@@ -21,7 +33,7 @@ To use the tool, follow these steps:
 
 1. **Clone the repository**:
    ```
-   git clone https://github.com/pasqualeleonardolazzaro/PROXAI.git
+   git clone https://github.com/kasig005/PROXAI.git
    ```
 
 2. **Navigate to the project directory**:
@@ -54,7 +66,8 @@ To use the tool, follow these steps:
    Inside the file, define a variable to store your API key as follows:
    ```python
    MY_KEY = "YOUR_NEWLY_CREATED_KEY"
-   
+   ```
+
 ## Neo4j (Docker)
 
 
